@@ -791,6 +791,19 @@ def run_global_baselines(  # noqa: PLR0913
                             }
                         )
                     upsert_fold_rows(cross_rows, results_root=results_dir)
+                elif split_mode == "paired":
+                    train_df, _ = protocol_folds[0]
+                    upsert_fold_rows(
+                        _paired_fold_rows(
+                            predictions,
+                            train_df,
+                            run_id=run_id,
+                            trials_used=trials_used,
+                            row_spacing=row_spacing,
+                            column_spacing=column_spacing,
+                        ),
+                        results_root=results_dir,
+                    )
 
     summary = pd.DataFrame(summary_rows)
     return summary, predictions_by_key
@@ -1232,6 +1245,8 @@ def _metrics_for_prediction_group(group: pd.DataFrame, *, split_mode: str) -> di
             metrics[metric_name] = float(values.mean())
         metrics["samples"] = float(len(group))
         return metrics
+    if split_mode == "paired":
+        return paired_localization_metrics(group)
     return compute_localization_metrics(group)
 
 
@@ -1769,12 +1784,176 @@ def split_cross_session(df: pd.DataFrame) -> tuple[pd.DataFrame, pd.DataFrame]:
     return train_df, test_df
 
 
+PAIRED_TEST_SETS = {"01": "within", "02": "cross"}
+
+
+def paired_test_set(frame: pd.DataFrame) -> pd.Series:
+    """Label each row of a ``paired`` test/prediction frame as ``within`` or ``cross``."""
+    _validate_required_columns(frame, {"trial"})
+    return _normalized_trial_values(frame["trial"]).map(PAIRED_TEST_SETS)
+
+
+def split_paired(
+    df: pd.DataFrame,
+    *,
+    test_size: float,
+    random_state: int,
+    n_blocks: int,
+) -> tuple[pd.DataFrame, pd.DataFrame]:
+    """Train on Trial-01 blocks; test on held-out Trial-01 blocks and on all of Trial 02.
+
+    One model serves both test sets, so the within/cross gap reflects the session change
+    alone. The Trial-01 split is the ``block`` split, so the training set and the
+    ``within`` test set match a ``block`` run with the same users and seed. The two test
+    sets are returned concatenated; ``paired_test_set`` tells them apart.
+    """
+    _validate_required_columns(df, {"trial", "user", "location", "group_id"})
+    trials = _normalized_trial_values(df["trial"])
+    session_df = df.loc[trials == "01"]
+    cross_test = df.loc[trials == "02"].copy()
+    if session_df.empty or cross_test.empty:
+        missing = "trial-01" if session_df.empty else "trial-02"
+        msg = f"paired split has no {missing} windows."
+        raise ValueError(msg)
+
+    train_df, within_test = _split_dataframe_by_blocks(
+        session_df,
+        test_size=test_size,
+        random_state=random_state,
+        n_blocks=n_blocks,
+    )
+    test_df = pd.concat([within_test, cross_test])
+
+    train_users = set(train_df["user"].astype(str))
+    unknown_users = sorted(set(cross_test["user"].astype(str)) - train_users)
+    if unknown_users:
+        print(
+            "[paired warning] trial-02 contains user(s) absent from trial 01: "
+            f"{', '.join(unknown_users)}."
+        )
+    _print_protocol_split("paired", train_df, test_df)
+    train_positions = set(train_df["location"].astype(str))
+    for name, frame in (("within", within_test), ("cross", cross_test)):
+        missing = sorted(set(frame["location"].astype(str)) - train_positions)
+        print(
+            f"[paired] {name}: n_test={len(frame)} "
+            f"users={sorted(frame['user'].astype(str).unique())} "
+            f"positions={frame['location'].nunique()}"
+            + (f" unlearnable={missing}" if missing else "")
+        )
+    return train_df, test_df
+
+
+def paired_split_masks(
+    df: pd.DataFrame,
+    *,
+    test_size: float,
+    random_state: int,
+    n_blocks: int,
+) -> tuple[pd.Series, dict[str, pd.Series]]:
+    """Boolean row masks of ``df`` for the ``paired`` split's train, within and cross sets.
+
+    Same rows as ``split_paired`` with the same arguments, i.e. as the RF ``paired`` run,
+    so analyses outside the model can use exactly its training and test windows.
+    """
+    if not df.index.is_unique:
+        msg = "paired_split_masks needs a unique DataFrame index."
+        raise ValueError(msg)
+    train_df, test_df = split_paired(
+        df, test_size=test_size, random_state=random_state, n_blocks=n_blocks
+    )
+    test_sets = paired_test_set(test_df)
+    train_mask = pd.Series(df.index.isin(train_df.index), index=df.index)
+    test_masks = {
+        name: pd.Series(df.index.isin(test_df.index[test_sets == name]), index=df.index)
+        for name in PAIRED_TEST_SETS.values()
+    }
+    return train_mask, test_masks
+
+
+def paired_localization_metrics(predictions: pd.DataFrame) -> dict[str, float]:
+    """Metrics of a ``paired`` run: unprefixed on ``cross``, ``within_``-prefixed on ``within``."""
+    test_sets = paired_test_set(predictions)
+    metrics = compute_localization_metrics(predictions.loc[test_sets == "cross"])
+    within = compute_localization_metrics(predictions.loc[test_sets == "within"])
+    metrics.update({f"within_{name}": value for name, value in within.items()})
+    return metrics
+
+
+def _experiment_metrics(  # noqa: PLR0913
+    predictions: pd.DataFrame,
+    train_df: pd.DataFrame,
+    test_df: pd.DataFrame,
+    *,
+    split_mode: str,
+    row_spacing: float,
+    column_spacing: float,
+) -> dict[str, float]:
+    """Localization metrics plus majority-class baselines for a single-split run."""
+    spacing = {"row_spacing": row_spacing, "column_spacing": column_spacing}
+    if split_mode != "paired":
+        metrics = compute_localization_metrics(predictions)
+        metrics.update(majority_class_baselines(train_df, test_df, **spacing))
+        return metrics
+    metrics = paired_localization_metrics(predictions)
+    test_sets = paired_test_set(test_df)
+    metrics.update(majority_class_baselines(train_df, test_df.loc[test_sets == "cross"], **spacing))
+    within = majority_class_baselines(train_df, test_df.loc[test_sets == "within"], **spacing)
+    metrics.update({f"within_{name}": value for name, value in within.items()})
+    return metrics
+
+
+def _paired_fold_rows(  # noqa: PLR0913
+    predictions: pd.DataFrame,
+    train_df: pd.DataFrame,
+    *,
+    run_id: str,
+    trials_used: list[str],
+    row_spacing: float,
+    column_spacing: float,
+) -> list[dict[str, Any]]:
+    """``runs_folds.csv`` rows of a ``paired`` run: each test set pooled and per user."""
+    rows = []
+    test_sets = paired_test_set(predictions)
+    users = _normalized_user_values(predictions["user"])
+    for test_set in PAIRED_TEST_SETS.values():
+        in_set = test_sets == test_set
+        groups = [(test_set, None, predictions.loc[in_set])]
+        groups += [
+            (f"{test_set}-{user}", user, predictions.loc[in_set & (users == user)])
+            for user in sorted(users.loc[in_set].unique())
+        ]
+        for fold, user, group in groups:
+            metrics = compute_localization_metrics(group)
+            metrics.update(
+                majority_class_baselines(
+                    train_df,
+                    group[["true_position"]].rename(columns={"true_position": "location"}),
+                    row_spacing=row_spacing,
+                    column_spacing=column_spacing,
+                )
+            )
+            rows.append(
+                {
+                    "run_id": run_id,
+                    "fold": fold,
+                    "held_out_user": user,
+                    "validation_user": None,
+                    "n_train_windows": len(train_df),
+                    "n_test_windows": len(group),
+                    "trials_used": ",".join(trials_used),
+                    **metrics,
+                }
+            )
+    return rows
+
+
 def split_dataframe(
     df: pd.DataFrame,
     *,
     test_size: float = 0.3,
     random_state: int = 42,
-    split_mode: Literal["group", "random", "block", "lovo", "cross_session"] = "group",
+    split_mode: Literal["group", "random", "block", "lovo", "cross_session", "paired"] = "group",
     stratify_column: str | None = None,
     n_blocks: int = DEFAULT_BLOCK_COUNT,
     trials_for_training_protocols: tuple[str, ...] = TRIALS_FOR_TRAINING_PROTOCOLS,
@@ -1791,6 +1970,13 @@ def split_dataframe(
     # before the single-split strategies below.
     if split_mode == "cross_session":
         return split_cross_session(df)
+    if split_mode == "paired":
+        return split_paired(
+            df,
+            test_size=test_size,
+            random_state=random_state,
+            n_blocks=n_blocks,
+        )
 
     df = filter_training_protocol_trials(
         df,
@@ -1852,7 +2038,7 @@ def split_dataframe(
 
     msg = (
         f"Unknown split_mode {split_mode!r}. Must be 'group', 'random', 'block', "
-        "'lovo', or 'cross_session'."
+        "'lovo', 'cross_session', or 'paired'."
     )
     raise ValueError(msg)
 
@@ -1863,7 +2049,7 @@ def run_global_position_experiment(  # noqa: PLR0913
     dataset_name: str,
     model_name: str,
     params: dict,
-    split_mode: Literal["group", "random", "block", "lovo", "cross_session"] = "block",
+    split_mode: Literal["group", "random", "block", "lovo", "cross_session", "paired"] = "block",
     test_size: float = 0.3,
     random_state: int = 42,
     n_blocks: int = DEFAULT_BLOCK_COUNT,
@@ -1918,12 +2104,13 @@ def run_global_position_experiment(  # noqa: PLR0913
     train_df, test_df = split_result
     train_fingerprint = _window_identity_fingerprint(train_df)
     test_fingerprint = _window_identity_fingerprint(test_df)
-    majority_metrics = majority_class_baselines(
-        train_df,
-        test_df,
-        row_spacing=row_spacing,
-        column_spacing=column_spacing,
-    )
+    metric_context = {
+        "train_df": train_df,
+        "test_df": test_df,
+        "split_mode": split_mode,
+        "row_spacing": row_spacing,
+        "column_spacing": column_spacing,
+    }
 
     # Reuse predictions only when estimator settings and both split fingerprints
     # match the current experiment exactly.
@@ -1948,8 +2135,7 @@ def run_global_position_experiment(  # noqa: PLR0913
             run_id=run_id,
         )
         if cached_predictions is not None:
-            metrics = compute_localization_metrics(cached_predictions)
-            metrics.update(majority_metrics)
+            metrics = _experiment_metrics(cached_predictions, **metric_context)
             metrics.update(
                 {
                     "fit_seconds": 0.0,
@@ -2004,8 +2190,7 @@ def run_global_position_experiment(  # noqa: PLR0913
         row_spacing=row_spacing,
         column_spacing=column_spacing,
     )
-    metrics = compute_localization_metrics(predictions)
-    metrics.update(majority_metrics)
+    metrics = _experiment_metrics(predictions, **metric_context)
     metrics.update(
         {
             "fit_seconds": float(fit_seconds),

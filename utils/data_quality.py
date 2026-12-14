@@ -301,6 +301,129 @@ def session_dates_table(csv_diagnostics: pd.DataFrame, *, max_listed: int = 5) -
     return table
 
 
+# File names carry DD-MM and HH-MM-SS but no year; any fixed year gives the same
+# within-session differences, which is all the schedule is used for.
+_SCHEDULE_YEAR = 2000
+
+
+def _recording_start(file_path: str | Path) -> pd.Timestamp:
+    """Start time encoded in a CSV file name (placeholder year)."""
+    stamp = PATTERN.match(Path(file_path).name).group("timestamp")
+    date, clock = stamp.split("_")
+    day, month = date.split("-")
+    return pd.Timestamp(f"{_SCHEDULE_YEAR}-{month}-{day} {clock.replace('-', ':')}")
+
+
+def recording_schedule(
+    csv_diagnostics: pd.DataFrame,
+    *,
+    break_minutes: float = 10.0,
+) -> pd.DataFrame:
+    """When each position was recorded, within its (user, trial) sweep.
+
+    Every position is one recording (all ESPs share its start time), taken in a sweep
+    that ends with the empty-room ``Z-0`` reference. Per (user, trial, location):
+
+    - ``date`` (DD-MM) and ``start`` (placeholder year, see ``_SCHEDULE_YEAR``);
+    - ``order``: 1-based position in the sweep (``Z-0`` excluded);
+    - ``minutes_from_start``: since the first position of the sweep (same day only);
+    - ``minutes_to_z0``: ``Z-0`` start minus this start; positive = recorded before
+      ``Z-0``. NaN when the recording is not on the ``Z-0`` day;
+    - ``gap_before``: minutes since the previous recording of the sweep;
+    - ``after_break``: ``gap_before`` above ``break_minutes``;
+    - ``after_z0``: recorded after the ``Z-0`` reference of the same session;
+    - ``same_day_as_z0``: False flags recordings filed under a session but captured on
+      another day (e.g. user 01, E-5, trial 02).
+    """
+    frame = csv_diagnostics.assign(
+        user=csv_diagnostics["user"].map(normalize_two_digit_id),
+        trial=csv_diagnostics["trial"].map(normalize_two_digit_id),
+        start=csv_diagnostics["file_path"].map(_recording_start),
+    )
+    # The start shared by most ESPs (duplicated files, e.g. user 06 ESP_08, carry
+    # another recording's time stamp).
+    starts = (
+        frame.groupby(["user", "trial", "location"])["start"]
+        .agg(lambda values: values.mode().min())
+        .reset_index()
+    )
+    tables = []
+    for (_, _), session in starts.groupby(["user", "trial"]):
+        z0 = session.loc[session["location"] == EMPTY_ROOM_LOCATION, "start"]
+        z0_start = z0.iloc[0] if not z0.empty else pd.NaT
+        sweep = session.loc[session["location"] != EMPTY_ROOM_LOCATION]
+        same_day = (
+            sweep["start"].dt.date == z0_start.date()
+            if pd.notna(z0_start)
+            else pd.Series(data=True, index=sweep.index)
+        )
+        # Same-day recordings first, in time order; off-day ones get no order or gap.
+        sweep = sweep.assign(same_day=same_day).sort_values(
+            ["same_day", "start"], ascending=[False, True]
+        )
+        same_day = sweep.pop("same_day")
+        sweep["date"] = sweep["start"].dt.strftime("%d-%m")
+        sweep["order"] = pd.array(
+            [*range(1, int(same_day.sum()) + 1), *[pd.NA] * int((~same_day).sum())], dtype="Int64"
+        )
+        first = sweep.loc[same_day, "start"].min()
+        sweep["minutes_from_start"] = ((sweep["start"] - first).dt.total_seconds() / 60).where(
+            same_day
+        )
+        sweep["minutes_to_z0"] = ((z0_start - sweep["start"]).dt.total_seconds() / 60).where(
+            same_day
+        )
+        sweep["gap_before"] = (sweep["start"].diff().dt.total_seconds() / 60).where(same_day)
+        sweep["after_break"] = sweep["gap_before"].gt(break_minutes)
+        sweep["after_z0"] = sweep["minutes_to_z0"].lt(0)
+        sweep["same_day_as_z0"] = same_day.to_numpy()
+        tables.append(sweep)
+    columns = [
+        "user",
+        "trial",
+        "location",
+        "date",
+        "start",
+        "order",
+        "minutes_from_start",
+        "minutes_to_z0",
+        "gap_before",
+        "after_break",
+        "after_z0",
+        "same_day_as_z0",
+    ]
+    return pd.concat(tables, ignore_index=True)[columns]
+
+
+def schedule_summary(schedule: pd.DataFrame) -> pd.DataFrame:
+    """One row per (user, trial): sweep length, breaks, and recordings after ``Z-0``."""
+
+    def _listed(values: pd.Series) -> str:
+        return ", ".join(values) if len(values) else "-"
+
+    rows = []
+    for (user, trial), session in schedule.groupby(["user", "trial"]):
+        sweep = session.loc[session["same_day_as_z0"]].sort_values("order")
+        rows.append(
+            {
+                "user": user,
+                "trial": trial,
+                "positions": len(session),
+                "first": sweep.iloc[0]["location"],
+                "last": sweep.iloc[-1]["location"],
+                "sweep_minutes": round(float(session["minutes_from_start"].max()), 1),
+                "breaks": _listed(
+                    session.loc[session["after_break"]].apply(
+                        lambda row: f"{row['location']} (+{row['gap_before']:.0f} min)", axis=1
+                    )
+                ),
+                "after_z0": _listed(session.loc[session["after_z0"], "location"]),
+                "other_day": _listed(session.loc[~session["same_day_as_z0"], "location"]),
+            }
+        )
+    return pd.DataFrame(rows)
+
+
 def duplicate_recordings_table(csv_diagnostics: pd.DataFrame) -> pd.DataFrame:
     """Find byte-identical CSV files filed under different recording keys.
 

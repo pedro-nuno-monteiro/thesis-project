@@ -58,9 +58,10 @@ Ruff's `ALL` rule set is strict. The existing code silences specific rules inlin
 2. `load_csi.process_csv_files` parses the bracketed I/Q payload plus RSSI into complex CSI, with per-file parsing diagnostics. It returns the magnitude map, optionally followed by the raw map, stats and diagnostics (`return_raw_magnitude`, `return_stats`, `return_diagnostics`).
 3. `csi_processing` does FFT-shift and active-subcarrier selection, calibration (`none` | `packet_norm` | `rssi`), magnitude, and normalization (`none` | `zscore` | `minmax` | `packet_minmax` | `empty_baseline`, the last using the `Z-0` recordings).
 4. ML path: `feature_pipeline` turns aligned multi-ESP windows into per-subcarrier statistical feature DataFrames, one per band plus fusion. DL path: `DL/dl_pipeline` writes raw windows as float16 memory-mapped arrays.
-5. `ML/ml_pipeline.py` and `DL/dl_pipeline.py` run experiments under three split protocols:
+5. `ML/ml_pipeline.py` and `DL/dl_pipeline.py` run experiments under four split protocols:
    - block-based `grid_search`, with hyperparameter tuning;
    - `cross_session`: train on trial `01`, test on later trials;
+   - `paired` (ML only): one model trained on trial-`01` blocks, tested on the held-out blocks (`within`) and on trial `02` (`cross`); run metrics are on `cross`, `within_*` columns on `within`;
    - LOVO (leave-one-volunteer-out): one fold per held-out user.
 
    Metrics include position accuracy, room accuracy, macro-F1 and metric distance errors. `ml_pipeline.load_raw_csi_data` and `load_feature_dataframes` are the loaders the Fingerprint notebook uses.

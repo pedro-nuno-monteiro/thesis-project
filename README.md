@@ -110,6 +110,7 @@ Reference for the current `utils/` at the repository root.
 - `pilot_excess_table`, `pilot_excess_summary`: Per-recording pilot-to-neighbour ratios, spike fractions, and pilot power share.
 - `pilot_feature_ratio_table`: Pilot vs non-pilot feature magnitude (e.g. window std) per ESP and trial.
 - `session_dates_table`: Recording dates per user/trial from file names.
+- `recording_schedule`, `schedule_summary`: When each position was recorded in its (user, trial) sweep: order, minutes before the Z-0 reference, breaks, recordings after Z-0 or on another day.
 - `diagnostics_by_trial`: Packet counts, parsing losses, and retention per band and trial.
 - `missing_recordings_table`, `z0_reference_table`: Missing/empty recordings and Z-0 baseline coverage per session.
 - `duplicate_recordings_table`, `duplicate_summary`: Byte-identical CSV files filed under different keys.
@@ -122,6 +123,17 @@ Reference for the current `utils/` at the repository root.
 - `shift_summary_by_esp`, `location_shift_table`: Medians per ESP/user and per (user, position).
 - `localization_by_location`, `shift_localization_table`: Per (user, position) accuracy/error and its join with shift measures.
 - `shift_localization_correlations`, `esp_shift_localization_correlations`: Spearman correlations, pooled, per user, and per ESP.
+- `position_scores`: Per-position recall, precision, F1, errors, prediction inflation and volunteer agreement on each paired test set (pooled and per user).
+- `prediction_flow`, `top_destinations`: Where each position's windows are predicted (shares, distance, same room); the most frequent destination per position.
+- `chance_distance_errors`: Distance errors of a uniform random guess.
+- `select_case_positions`: Deterministic stable / typical / unstable case positions covering the rooms.
+- `fingerprint_stability`, `stability_summary`: Model-free stability in a PCA -> LDA space fit on the training blocks: home score (nearest-centroid accuracy) and displacement ratio (shift in position gaps).
+- `esp_feature_columns`, `anchor_variants`, `anchor_ablation_stability`, `ablation_rank_agreement`: Stability recomputed per ESP subset (leave one anchor pair out, single band) and its ranking agreement.
+- `esp_position_shift`: Per anchor and position, cross-session change over same-session change.
+- `pairwise_time_space_table`, `time_space_correlations`, `partial_spearman`: Fingerprint distance between positions against floor distance and recording-time gap (plain and partial Spearman).
+- `schedule_performance_table`, `schedule_correlations`: Per (user, position) next-session scores next to recording timing, and their correlations.
+- `pooled_trial_profiles`: Mean/SD fingerprint of one position per trial, pooled over volunteers.
+- `fit_fingerprint_embedding` also takes `n_components` (None = every discriminant) and `columns` (feature subset).
 
 ### `utils/cache.py`
 - `csi_cache_path`: Build content-addressed cache path for one CSI CSV file.
@@ -213,6 +225,16 @@ Reference for the current `utils/` at the repository root.
 - `plot_floor_plan_metric`: Draw any per-location metric on the floor plan.
 - `plot_shift_vs_localization`: Scatter grid of shift measures against localization metrics with Spearman rho.
 - `plot_fingerprint_esp_overlay`: Overlay every ESP of one organized fingerprint on a single axis.
+- `plot_floor_plan_panels`: Floor plans side by side on one shared colour scale, with optional custom cell text.
+- `plot_floor_plan_order`: Recording order and minutes before Z-0 per volunteer and session.
+- `plot_position_dumbbell`: Same-session vs next-session score per position, grouped by room.
+- `plot_error_cdf_with_chance`: Distance-error CDFs against a random guess.
+- `plot_floor_plan_flow`: Arrow from each position to its most frequent next-session destination, with attractor rings.
+- `plot_case_destinations`: Where each case position's next-session windows land.
+- `plot_esp_position_heatmap`: Position x anchor map of cross-session over same-session change.
+- `plot_rank_agreement`: Ranking agreement of each anchor subset with the all-ESP ranking.
+- `plot_time_vs_space`: Fingerprint distance against floor distance and recording-time gap.
+- `plot_schedule_vs_error`: Per volunteer, next-session error against recording timing.
 
 ### `utils/ML/models.py`
 - `default_params_for`: Return default hyperparameters for one model/band pair.
@@ -241,6 +263,10 @@ Reference for the current `utils/` at the repository root.
 - `feature_columns`: Return model feature columns (excluding metadata columns).
 - `split_lovo_folds`: Build leave-one-volunteer-out folds.
 - `split_cross_session`: Train on trial 01 and test known users in trial 02.
+- `split_paired`: One model for both protocols: train on 7/10 temporal blocks of trial 01, test on the held-out trial-01 blocks (`within`) and on all of trial 02 (`cross`).
+- `paired_test_set`: Label rows of a `paired` test or prediction frame as `within` or `cross`.
+- `paired_split_masks`: Boolean row masks of the `paired` split's train/within/cross sets (same rows as the RF run).
+- `paired_localization_metrics`: `paired` metrics: unprefixed on `cross`, `within_`-prefixed on `within`.
 - `split_dataframe`: Split feature DataFrame by selected protocol.
 - `run_global_position_experiment`: Train/evaluate or load one global 52-position baseline.
 - `filter_training_protocol_trials`: Filter trials used by non-cross-session protocols.

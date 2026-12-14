@@ -15,6 +15,7 @@ from utils.domain_shift import (
     grid_neighbours,
     localization_by_location,
     location_shift_table,
+    paired_localization_by_location,
     shift_localization_correlations,
     shift_localization_table,
     shift_summary_by_esp,
@@ -123,6 +124,22 @@ def test_localization_link_and_correlations() -> None:
     assert correlations.loc[correlations["user"] == "all", "spearman_rho"].item() == pytest.approx(
         -1.0
     )
+
+
+def test_paired_localization_reports_cross_and_drop() -> None:
+    within = _predictions().assign(trial="01")
+    within["pred_location"] = within["true_location"]
+    within["distance_error"] = 0.0
+    paired = pd.concat([within, _predictions().assign(trial="02")], ignore_index=True)
+
+    table = paired_localization_by_location(paired)
+
+    a2 = table.query("user == '01' and location == 'A-2'").iloc[0]
+    assert len(table) == len(LOCATIONS) * 2
+    assert a2["within_position_accuracy"] == pytest.approx(1.0)
+    assert a2["position_accuracy"] == pytest.approx(0.75)
+    assert a2["position_accuracy_drop"] == pytest.approx(0.25)
+    assert a2["distance_error_increase"] == pytest.approx(0.25)
 
 
 def test_shift_plots_save_pdf(tmp_path: Path) -> None:

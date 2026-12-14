@@ -85,6 +85,9 @@ INVALID_AXIS_MESSAGE = "axis must be 'x' or 'y'."
 INVALID_STRIDE_MESSAGE = "Strides must be at least 1."
 
 
+RASTER_DPI = 600  # PNG figures: print quality at article size
+
+
 def save_figure(fig: plt.Figure, path: str | Path, kind: str = "vector") -> Path:
     """Save a figure and return the resulting output path."""
     output = Path(path)
@@ -93,6 +96,14 @@ def save_figure(fig: plt.Figure, path: str | Path, kind: str = "vector") -> Path
         output = output.with_suffix(".pdf")
         save_options = {
             "format": "pdf",
+            "bbox_inches": "tight",
+            "facecolor": "white",
+        }
+    elif kind == "raster":
+        output = output.with_suffix(".png")
+        save_options = {
+            "format": "png",
+            "dpi": RASTER_DPI,
             "bbox_inches": "tight",
             "facecolor": "white",
         }
@@ -565,7 +576,8 @@ def _save_and_show(fig, save_path: str | Path | None, *, show: bool = True) -> N
     for hook in tuple(FIGURE_HOOKS):
         hook(fig)
     if save_path is not None:
-        output = save_figure(fig, save_path, kind="vector")
+        kind = "raster" if Path(save_path).suffix.lower() == ".png" else "vector"
+        output = save_figure(fig, save_path, kind=kind)
         print(f"[plots] saved {output}.")
     if show:
         plt.show()
@@ -3187,12 +3199,14 @@ def plot_shift_vs_localization(  # noqa: PLR0913
     performance_metrics: Sequence[str],
     hue: str = "user",
     labels: dict[str, str] | None = None,
+    colors: dict[object, str] | None = None,
     save_path: str | Path | None = None,
     show: bool = True,
 ) -> None:
     """Scatter grid of shift measures (columns) against localization metrics (rows).
 
-    Each panel title reports the pooled Spearman correlation.
+    Each panel title reports the pooled Spearman correlation. ``colors`` maps a ``hue``
+    value to its colour (default: the Matplotlib cycle).
     """
     labels = labels or {}
     fig, axes = plt.subplots(
@@ -3211,6 +3225,7 @@ def plot_shift_vs_localization(  # noqa: PLR0913
                     group[performance_metric],
                     s=14,
                     alpha=0.7,
+                    color=(colors or {}).get(hue_value),
                     label=f"{hue} {hue_value}",
                 )
             valid = merged[[shift_metric, performance_metric]].dropna()
@@ -3399,4 +3414,910 @@ def plot_centroid_shift_arrows(  # noqa: PLR0913
         ax.legend(fontsize=7, title=f"T{trials[0]} -> T{trials[1]}")
     if title:
         fig.suptitle(title)
+    _save_and_show(fig, save_path, show=show)
+
+
+# ---------------------------------------------------------------------------
+# Position-centred floor plans and charts (Fingerprint_Analysis.ipynb)
+# ---------------------------------------------------------------------------
+
+FLOOR_PLAN_COLUMNS = 14
+DISTANCE_UNIT_LABEL = "grid cells"
+# Okabe-Ito hues in a fixed order: rooms, and the two paired test sets.
+ROOM_COLORS = {1: "#56B4E9", 2: "#E69F00", 3: "#009E73"}
+TEST_SET_COLORS = {"within": "#0072B2", "cross": "#D55E00"}
+TEST_SET_LABELS = {"within": "Same session (held-out blocks)", "cross": "Next session (Trial 02)"}
+FLOW_COLORS = {True: "#0072B2", False: "#D55E00"}  # same room / other room
+NEUTRAL_INK = "#333333"
+CHANCE_COLOR = "#8c8c8c"
+
+
+def _location_cell(location: object) -> tuple[int, int] | None:
+    """(row index, column index) of a grid label on the floor plan, or None."""
+    match = LOCATION_PATTERN.fullmatch(_normalize_location_label(location))
+    if match is None or match.group("row") not in FLOOR_PLAN_ROWS:
+        return None
+    return FLOOR_PLAN_ROWS.index(match.group("row")), int(match.group("column")) - 1
+
+
+def _floor_axes(ax: Axes, *, ticks: bool = True, fontsize: float = 8) -> None:
+    """Room-coloured empty floor plan with row/column labels."""
+    import matplotlib.patches as mpatches  # noqa: PLC0415
+
+    n_rows, n_cols = len(FLOOR_PLAN_ROWS), FLOOR_PLAN_COLUMNS
+    ax.set_xlim(-0.5, n_cols - 0.5)
+    ax.set_ylim(n_rows - 0.5, -0.5)
+    _draw_floor_background(ax, n_rows, n_cols, mpatches)
+    ax.set_aspect("equal")
+    if ticks:
+        ax.set_xticks(range(n_cols), [str(index + 1) for index in range(n_cols)], fontsize=fontsize)
+        ax.set_yticks(range(n_rows), list(FLOOR_PLAN_ROWS), fontsize=fontsize)
+        ax.tick_params(length=0)
+    else:
+        ax.set_xticks([])
+        ax.set_yticks([])
+    for spine in ax.spines.values():
+        spine.set_visible(False)
+
+
+def _draw_value_cells(  # noqa: PLR0913
+    ax: Axes,
+    values: pd.Series,
+    *,
+    cmap: mcolors.Colormap,
+    norm: mcolors.Normalize,
+    texts: pd.Series | None = None,
+    fmt: str = "{:.2f}",
+    fontsize: float = 6.5,
+    outline: Sequence[str] = (),
+) -> None:
+    """Colour one cell per location (Series index) and write its value or ``texts``."""
+    import matplotlib.patches as mpatches  # noqa: PLC0415
+
+    outlined = {_normalize_location_label(location) for location in outline}
+    for location, value in values.items():
+        cell = _location_cell(location)
+        if cell is None:
+            continue
+        row, col = cell
+        missing = value is None or not np.isfinite(float(value))
+        face = (0.85, 0.85, 0.85, 1.0) if missing else tuple(cmap(norm(float(value))))
+        is_outlined = _normalize_location_label(location) in outlined
+        ax.add_patch(
+            mpatches.Rectangle(
+                (col - 0.45, row - 0.45),
+                0.9,
+                0.9,
+                facecolor=face,
+                edgecolor=NEUTRAL_INK if is_outlined else "white",
+                linewidth=2.2 if is_outlined else 0.5,
+                zorder=1,
+            )
+        )
+        if texts is not None:
+            text = texts.get(location)
+        else:
+            text = None if missing else fmt.format(float(value))
+        if text:
+            brightness = 0.299 * face[0] + 0.587 * face[1] + 0.114 * face[2]
+            ax.text(
+                col,
+                row,
+                str(text),
+                ha="center",
+                va="center",
+                fontsize=fontsize,
+                color="black" if brightness > 0.55 else "white",  # noqa: PLR2004
+                zorder=2,
+                linespacing=0.9,
+            )
+
+
+def plot_floor_plan_panels(  # noqa: PLR0913
+    panels: dict[str, pd.Series],
+    *,
+    label: str,
+    cmap: str = "Blues",
+    vmin: float = 0.0,
+    vmax: float = 1.0,
+    norm: mcolors.Normalize | None = None,
+    texts: dict[str, pd.Series] | None = None,
+    fmt: str = "{:.0%}",
+    ncols: int | None = None,
+    title: str | None = None,
+    note: str | None = None,
+    save_path: str | Path | None = None,
+    show: bool = True,
+) -> None:
+    """Floor plans side by side (one per panel title), on one shared colour scale.
+
+    Each ``panels`` value is a Series indexed by location. ``texts`` (same keys) replaces
+    the default ``fmt`` cell labels, e.g. to add "2/3" volunteer agreement.
+    """
+    ncols = ncols or len(panels)
+    nrows = -(-len(panels) // ncols)
+    fig, axes = plt.subplots(
+        nrows, ncols, figsize=(6.4 * ncols, 3.4 * nrows + 0.6), squeeze=False, layout="constrained"
+    )
+    norm = norm or mcolors.Normalize(vmin=vmin, vmax=vmax)
+    colormap = plt.colormaps[cmap]
+    for ax, (panel_title, values) in zip(axes.flat, panels.items(), strict=False):
+        _floor_axes(ax)
+        _draw_value_cells(
+            ax,
+            values,
+            cmap=colormap,
+            norm=norm,
+            texts=(texts or {}).get(panel_title),
+            fmt=fmt,
+        )
+        ax.set_title(panel_title, fontsize=10.5)
+    for ax in axes.flat[len(panels) :]:
+        ax.set_visible(False)
+    mappable = plt.cm.ScalarMappable(cmap=colormap, norm=norm)
+    colorbar = fig.colorbar(mappable, ax=axes, shrink=0.85, pad=0.02)
+    colorbar.set_label(label, fontsize=9.5)
+    if title:
+        fig.suptitle(title, fontsize=12)
+    if note:
+        fig.text(0.01, 0.0, note, fontsize=8.5, color=NEUTRAL_INK, va="bottom")
+    _save_and_show(fig, save_path, show=show)
+
+
+def plot_floor_plan_order(  # noqa: PLR0913
+    schedule: pd.DataFrame,
+    *,
+    users: Sequence[str],
+    trials: Sequence[str] = ("01", "02"),
+    vmax: float = 60.0,
+    title: str | None = None,
+    save_path: str | Path | None = None,
+    show: bool = True,
+) -> None:
+    """When each position was recorded: sweep order as text, minutes before Z-0 as colour.
+
+    Thick outline = first recording after a break; hatched = recorded after ``Z-0`` or
+    on another day than ``Z-0`` (no colour).
+    """
+    import matplotlib.patches as mpatches  # noqa: PLC0415
+
+    fig, axes = plt.subplots(
+        len(users),
+        len(trials),
+        figsize=(6.0 * len(trials), 2.9 * len(users) + 0.8),
+        squeeze=False,
+        layout="constrained",
+    )
+    colormap = plt.colormaps["YlOrBr"]
+    norm = mcolors.Normalize(vmin=0.0, vmax=vmax)
+    for row, user in enumerate(users):
+        for col, trial in enumerate(trials):
+            ax = axes[row, col]
+            _floor_axes(ax, fontsize=7)
+            session = schedule.loc[schedule["user"].eq(user) & schedule["trial"].eq(trial)]
+            if session.empty:
+                ax.set_title(f"Volunteer {user} / Trial {trial}: not recorded", fontsize=9.5)
+                continue
+            indexed = session.set_index("location")
+            minutes = indexed["minutes_to_z0"].where(~indexed["after_z0"])
+            texts = indexed["order"].map(lambda order: "" if pd.isna(order) else str(int(order)))
+            _draw_value_cells(
+                ax,
+                minutes.clip(lower=0),
+                cmap=colormap,
+                norm=norm,
+                texts=texts,
+                outline=indexed.index[indexed["after_break"]],
+            )
+            for location in indexed.index[indexed["after_z0"] | ~indexed["same_day_as_z0"]]:
+                cell = _location_cell(location)
+                if cell is not None:
+                    ax.add_patch(
+                        mpatches.Rectangle(
+                            (cell[1] - 0.45, cell[0] - 0.45),
+                            0.9,
+                            0.9,
+                            fill=False,
+                            hatch="////",
+                            edgecolor=NEUTRAL_INK,
+                            linewidth=0,
+                            zorder=1.5,
+                        )
+                    )
+            date = session.loc[session["same_day_as_z0"], "date"].mode()
+            span = session["minutes_from_start"].max()
+            ax.set_title(
+                f"Volunteer {user} / Trial {trial} ({date.iloc[0] if len(date) else '?'}, "
+                f"{span:.0f} min)",
+                fontsize=9.5,
+            )
+    mappable = plt.cm.ScalarMappable(cmap=colormap, norm=norm)
+    colorbar = fig.colorbar(mappable, ax=axes, shrink=0.7, pad=0.02, extend="max")
+    colorbar.set_label("Minutes before the Z-0 (empty-room) recording", fontsize=9)
+    fig.suptitle(
+        title or "Recording order (number) and time before the Z-0 baseline (colour)",
+        fontsize=12,
+    )
+    fig.text(
+        0.01,
+        0.0,
+        "Thick outline: first position after a break.  Hatched: recorded after Z-0 or on "
+        "another day.",
+        fontsize=8.5,
+        color=NEUTRAL_INK,
+        va="bottom",
+    )
+    _save_and_show(fig, save_path, show=show)
+
+
+def plot_position_dumbbell(  # noqa: PLR0913
+    scores: pd.DataFrame,
+    *,
+    metric: str = "f1",
+    label: str = "F1 score",
+    user: str = "all",
+    title: str | None = None,
+    save_path: str | Path | None = None,
+    show: bool = True,
+) -> None:
+    """Every position's score in the same session and in the next one, grouped by room."""
+    pooled = scores.loc[scores["user"].eq(user)]
+    wide = pooled.pivot_table(index=["room", "location"], columns="test_set", values=metric)
+    wide = wide.reset_index().sort_values(["room", "cross", "within"], ascending=[True, True, True])
+    rooms = sorted(wide["room"].dropna().unique())
+    counts = [int(wide["room"].eq(room).sum()) for room in rooms]
+    fig, axes = plt.subplots(
+        len(rooms),
+        1,
+        figsize=(7.2, 0.17 * sum(counts) + 1.6),
+        sharex=True,
+        gridspec_kw={"height_ratios": counts},
+        layout="constrained",
+    )
+    axes = np.atleast_1d(axes)
+    for ax, room in zip(axes, rooms, strict=True):
+        rows = wide.loc[wide["room"].eq(room)].reset_index(drop=True)
+        y = np.arange(len(rows))
+        ax.hlines(y, rows["within"], rows["cross"], color="#bfbfbf", linewidth=1.6, zorder=1)
+        for test_set in ("within", "cross"):
+            ax.scatter(
+                rows[test_set],
+                y,
+                s=30,
+                color=TEST_SET_COLORS[test_set],
+                edgecolor="white",
+                linewidth=0.8,
+                zorder=2,
+                label=TEST_SET_LABELS[test_set],
+            )
+        ax.set_yticks(y, rows["location"], fontsize=7)
+        ax.set_ylim(-0.7, len(rows) - 0.3)
+        ax.set_ylabel(f"Room {int(room)}", fontsize=10)
+        ax.grid(axis="x", alpha=0.25)
+        ax.axvline(1.0, color=CHANCE_COLOR, linestyle=":", linewidth=1)
+        for spine in ("top", "right"):
+            ax.spines[spine].set_visible(False)
+    axes[0].legend(
+        loc="lower center", bbox_to_anchor=(0.5, 1.0), ncols=2, fontsize=8.5, frameon=False
+    )
+    axes[-1].set_xlim(-0.02, 1.02)
+    axes[-1].set_xlabel(f"{label} (dotted line = perfect)", fontsize=9.5)
+    if title:
+        fig.suptitle(title, fontsize=12)
+    _save_and_show(fig, save_path, show=show)
+
+
+# One IEEE column: small fonts, thin axes, TrueType fonts embedded in the PDF.
+ARTICLE_STYLE = {
+    "font.size": 8,
+    "axes.labelsize": 8.5,
+    "xtick.labelsize": 7.5,
+    "ytick.labelsize": 7.5,
+    "legend.fontsize": 7.5,
+    "axes.linewidth": 0.6,
+    "xtick.major.width": 0.6,
+    "ytick.major.width": 0.6,
+    "pdf.fonttype": 42,
+    "ps.fonttype": 42,
+}
+
+
+def plot_error_cdf_with_chance(  # noqa: PLR0913
+    errors: dict[str, np.ndarray],
+    *,
+    chance: np.ndarray,
+    colors: dict[str, str] | None = None,
+    title: str | None = None,
+    save_path: str | Path | None = None,
+    show: bool = True,
+) -> None:
+    """Article-ready cumulative distance-error curves next to a uniform random guess.
+
+    Sized for one IEEE column (3.5 in), with TrueType fonts embedded in the PDF and no
+    title by default (the caption carries it). Curves differ in line style as well as
+    colour, so they survive grayscale printing.
+    """
+    linestyles = ("-", (0, (5, 1.5)), (0, (3, 1, 1, 1)))
+    finite = [np.asarray(v, dtype=float)[np.isfinite(v)] for v in [*errors.values(), chance]]
+    x_max = float(np.ceil(max(values.max() for values in finite if values.size)))
+
+    def _ecdf(values: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+        ordered = np.sort(np.asarray(values, dtype=float)[np.isfinite(values)])
+        y = np.linspace(0, 1, len(ordered) + 1)
+        # Start at (0, 0) and run every curve to the common right edge.
+        return np.concatenate([[0.0], ordered, [x_max]]), np.concatenate([y, [1.0]])
+
+    with plt.rc_context(ARTICLE_STYLE):
+        fig, ax = plt.subplots(figsize=(3.5, 2.5), layout="constrained")
+        for linestyle, (label, values) in zip(linestyles, errors.items(), strict=False):
+            x, y = _ecdf(values)
+            ax.step(
+                x,
+                y,
+                where="post",
+                linewidth=1.5,
+                linestyle=linestyle,
+                color=(colors or {}).get(label),
+                label=label,
+            )
+        x, y = _ecdf(chance)
+        ax.step(
+            x,
+            y,
+            where="post",
+            linewidth=1.2,
+            linestyle=":",
+            color=CHANCE_COLOR,
+            label="Random guess",
+        )
+        ax.set_xlabel(f"Localization error ({DISTANCE_UNIT_LABEL})")
+        ax.set_ylabel("CDF")
+        ax.set_xlim(0, x_max)
+        ax.set_ylim(0, 1.01)
+        ax.xaxis.set_major_locator(plt.MultipleLocator(2))
+        ax.yaxis.set_major_locator(plt.MultipleLocator(0.2))
+        ax.grid(alpha=0.25, linewidth=0.5)
+        ax.legend(loc="lower right", frameon=False, handlelength=2.6)
+        for spine in ("top", "right"):
+            ax.spines[spine].set_visible(False)
+        if title:
+            ax.set_title(title)
+        _save_and_show(fig, save_path, show=show)
+
+
+USER_MARKERS = ("o", "s", "^", "v", "D", "P")
+
+
+def plot_user_metric_slope(  # noqa: PLR0913
+    per_user: dict[str, dict[str, float]],
+    *,
+    label: str = "Position accuracy",
+    chance: float | None = None,
+    title: str | None = None,
+    save_path: str | Path | None = None,
+    show: bool = True,
+) -> None:
+    """Article-ready slope graph from the same session (left) to the next session (right).
+
+    ``per_user`` maps a test set (``within`` / ``cross``) to ``{user: value}``. Each
+    volunteer is a thin line with its own marker; the thick line is the mean, with the
+    sample SD across volunteers (ddof=1) as error bars at both ends. Sized for one IEEE
+    column, no title by default.
+    """
+    from matplotlib.lines import Line2D  # noqa: PLC0415
+
+    test_sets = [name for name in TEST_SET_COLORS if name in per_user]
+    users = sorted(set.intersection(*(set(per_user[name]) for name in test_sets)))
+    values = np.array([[per_user[name][user] for name in test_sets] for user in users])
+    means = values.mean(axis=0)
+    sds = values.std(axis=0, ddof=1) if len(users) > 1 else np.zeros(len(test_sets))
+    x = np.arange(len(test_sets))
+    colors = [TEST_SET_COLORS[name] for name in test_sets]
+    short_labels = {"within": "Same session", "cross": "Next session"}
+
+    with plt.rc_context(ARTICLE_STYLE):
+        fig, ax = plt.subplots(figsize=(3.5, 2.7), layout="constrained")
+        handles = []
+        for marker, user, row in zip(USER_MARKERS, users, values, strict=False):
+            ax.plot(x, row, color="#bfbfbf", linewidth=0.9, zorder=1)
+            ax.scatter(
+                x, row, s=22, marker=marker, c=colors, edgecolor="white", linewidth=0.5, zorder=2
+            )
+            handles.append(
+                Line2D(
+                    [],
+                    [],
+                    color="#bfbfbf",
+                    marker=marker,
+                    markerfacecolor="#8c8c8c",
+                    markeredgecolor="white",
+                    markersize=5,
+                    label=f"Vol. {user}: " + " \u2192 ".join(f"{value:.3f}" for value in row),
+                )
+            )
+        # The mean sits just outside each column so it never hides a volunteer's point.
+        mean_x = x + np.where(x == 0, -0.12, 0.12)
+        ax.plot(mean_x, means, color=NEUTRAL_INK, linewidth=2, zorder=3)
+        ax.errorbar(
+            mean_x,
+            means,
+            yerr=sds,
+            fmt="none",
+            ecolor=NEUTRAL_INK,
+            elinewidth=1,
+            capsize=3,
+            zorder=3,
+        )
+        ax.scatter(
+            mean_x, means, s=36, marker="D", c=colors, edgecolor="white", linewidth=0.6, zorder=4
+        )
+        handles.append(Line2D([], [], color=NEUTRAL_INK, linewidth=2, label="Mean \u00b1 SD"))
+        for xi, mean, sd in zip(mean_x, means, sds, strict=True):
+            left = xi < x.mean()
+            ax.text(
+                xi + (-0.09 if left else 0.09),
+                mean,
+                f"{mean:.3f}\n\u00b1 {sd:.3f}",
+                ha="right" if left else "left",
+                va="center",
+                fontsize=7,
+                fontweight="bold",
+                color=NEUTRAL_INK,
+            )
+        if chance is not None:
+            ax.axhline(chance, color=CHANCE_COLOR, linestyle=":", linewidth=1)
+            handles.append(
+                Line2D([], [], color=CHANCE_COLOR, linestyle=":", label=f"Chance ({chance:.3f})")
+            )
+        ax.set_xticks(x, [short_labels.get(name, TEST_SET_LABELS[name]) for name in test_sets])
+        ax.set_xlim(-0.75, len(test_sets) - 0.25)
+        ax.set_ylim(0, 1.0)
+        ax.yaxis.set_major_locator(plt.MultipleLocator(0.2))
+        ax.set_ylabel(label)
+        ax.grid(axis="y", alpha=0.25, linewidth=0.5)
+        for spine in ("top", "right"):
+            ax.spines[spine].set_visible(False)
+        ax.legend(handles=handles, frameon=False, loc="center right", fontsize=6.5)
+        if title:
+            ax.set_title(title)
+        _save_and_show(fig, save_path, show=show)
+
+
+def plot_floor_plan_flow(  # noqa: PLR0913
+    panels: dict[str, pd.DataFrame],
+    *,
+    inflation: dict[str, pd.Series] | None = None,
+    min_inflation: float = 2.0,
+    title: str | None = None,
+    save_path: str | Path | None = None,
+    show: bool = True,
+) -> None:
+    """Where each position's windows go: one arrow to its most frequent destination.
+
+    ``panels`` maps a panel title to a ``top_destinations`` table. Arrow width follows the
+    share of windows that take it; colour tells same-room from other-room moves. A dark
+    dot means the position is mostly found at home (dot size = share). ``inflation``
+    (location -> predicted share / true share) draws rings around positions that absorb
+    at least ``min_inflation`` times their own share of predictions.
+    """
+    from matplotlib.lines import Line2D  # noqa: PLC0415
+    from matplotlib.patches import Circle, FancyArrowPatch  # noqa: PLC0415
+
+    fig, axes = plt.subplots(
+        1, len(panels), figsize=(6.6 * len(panels), 4.2), squeeze=False, layout="constrained"
+    )
+    for ax, (panel_title, destinations) in zip(axes.flat, panels.items(), strict=True):
+        _floor_axes(ax)
+        for location in destinations["true_location"]:
+            cell = _location_cell(location)
+            if cell is not None:
+                ax.plot(cell[1], cell[0], "o", color="#9a9a9a", markersize=2.5, zorder=2)
+        for row in destinations.itertuples(index=False):
+            start, end = _location_cell(row.true_location), _location_cell(row.pred_location)
+            if start is None or end is None:
+                continue
+            if row.correct:
+                ax.plot(
+                    start[1],
+                    start[0],
+                    "o",
+                    color=NEUTRAL_INK,
+                    markersize=4 + 9 * row.share,
+                    zorder=3,
+                )
+                continue
+            ax.add_patch(
+                FancyArrowPatch(
+                    (start[1], start[0]),
+                    (end[1], end[0]),
+                    arrowstyle="-|>",
+                    mutation_scale=7 + 6 * row.share,
+                    linewidth=0.6 + 3.2 * row.share,
+                    color=FLOW_COLORS[bool(row.same_room)],
+                    alpha=0.85,
+                    shrinkA=3,
+                    shrinkB=4,
+                    connectionstyle="arc3,rad=0.12",
+                    zorder=4,
+                )
+            )
+        for location, factor in (inflation or {}).get(panel_title, pd.Series(dtype=float)).items():
+            cell = _location_cell(location)
+            if cell is None or not np.isfinite(factor) or factor < min_inflation:
+                continue
+            radius = min(0.25 + 0.08 * np.sqrt(factor), 0.6)
+            ax.add_patch(
+                Circle(
+                    (cell[1], cell[0]),
+                    radius,
+                    fill=False,
+                    edgecolor=NEUTRAL_INK,
+                    linewidth=1.6,
+                    zorder=5,
+                )
+            )
+            ax.text(
+                cell[1] + radius * 0.75,
+                cell[0] - radius * 0.75,
+                f"×{factor:.0f}",  # noqa: RUF001
+                fontsize=7.5,
+                fontweight="bold",
+                color=NEUTRAL_INK,
+                zorder=6,
+            )
+        ax.set_title(panel_title, fontsize=10.5)
+    handles = [
+        Line2D(
+            [],
+            [],
+            color=FLOW_COLORS[True],
+            linewidth=2.4,
+            label="Mistaken for a spot in the same room",
+        ),
+        Line2D(
+            [],
+            [],
+            color=FLOW_COLORS[False],
+            linewidth=2.4,
+            label="Mistaken for a spot in another room",
+        ),
+        Line2D(
+            [],
+            [],
+            marker="o",
+            color=NEUTRAL_INK,
+            linestyle="",
+            markersize=7,
+            label="Mostly found at home",
+        ),
+        Line2D(
+            [],
+            [],
+            marker="o",
+            markerfacecolor="none",
+            markeredgecolor=NEUTRAL_INK,
+            linestyle="",
+            markersize=11,
+            label=f"Attractor: predicted ×N more often than it occurs (N ≥ {min_inflation:g})",  # noqa: RUF001
+        ),
+    ]
+    fig.legend(handles=handles, loc="outside lower center", ncols=2, fontsize=8.5, frameon=False)
+    fig.suptitle(title or "Where does each position end up in the next session?", fontsize=12)
+    _save_and_show(fig, save_path, show=show)
+
+
+def plot_case_destinations(  # noqa: PLR0913
+    flow: pd.DataFrame,
+    cases: pd.DataFrame,
+    *,
+    metric: str = "f1",
+    ncols: int = 3,
+    title: str | None = None,
+    save_path: str | Path | None = None,
+    show: bool = True,
+) -> None:
+    """For each case position, the share of its next-session windows landing on each cell."""
+    nrows = -(-len(cases) // ncols)
+    fig, axes = plt.subplots(
+        nrows, ncols, figsize=(5.0 * ncols, 2.9 * nrows + 0.6), squeeze=False, layout="constrained"
+    )
+    colormap = plt.colormaps["Blues"]
+    norm = mcolors.Normalize(vmin=0.0, vmax=1.0)
+    for ax, case in zip(axes.flat, cases.itertuples(index=False), strict=False):
+        _floor_axes(ax, fontsize=6.5)
+        shares = flow.loc[flow["true_location"].eq(case.location)].set_index("pred_location")[
+            "share"
+        ]
+        _draw_value_cells(
+            ax,
+            shares,
+            cmap=colormap,
+            norm=norm,
+            texts=pd.Series(
+                {
+                    location: f"{share:.0%}"
+                    if share >= 0.1 or location == case.location  # noqa: PLR2004
+                    else ""
+                    for location, share in shares.items()
+                }
+            ),
+            outline=[case.location],
+        )
+        cell = _location_cell(case.location)
+        if cell is not None and case.location not in shares.index:
+            _draw_value_cells(
+                ax,
+                pd.Series({case.location: 0.0}),
+                cmap=colormap,
+                norm=norm,
+                texts=pd.Series({case.location: "0%"}),
+                outline=[case.location],
+            )
+        ax.set_title(
+            f"{case.location} (Room {int(case.room)}): {case.group}, "
+            f"{metric.upper()} {getattr(case, metric):.2f}",
+            fontsize=9.5,
+        )
+    for ax in axes.flat[len(cases) :]:
+        ax.set_visible(False)
+    mappable = plt.cm.ScalarMappable(cmap=colormap, norm=norm)
+    colorbar = fig.colorbar(mappable, ax=axes, shrink=0.8, pad=0.02)
+    colorbar.set_label("Share of the position's next-session windows", fontsize=9)
+    fig.suptitle(
+        title or "Case positions: where their next-session windows are placed (outlined = truth)",
+        fontsize=12,
+    )
+    _save_and_show(fig, save_path, show=show)
+
+
+def plot_esp_position_heatmap(  # noqa: PLR0913
+    table: pd.DataFrame,
+    *,
+    location_order: Sequence[str],
+    room_anchor_pairs: dict[str, list[tuple[str, str]]],
+    value: str = "ratio",
+    vmax: float | None = None,
+    title: str | None = None,
+    save_path: str | Path | None = None,
+    show: bool = True,
+) -> None:
+    """Position x anchor map of how much more the fingerprint changes across sessions.
+
+    Columns follow ``room_anchor_pairs`` (each room's 2.4 GHz anchors, then its 5 GHz
+    ones); rows follow ``location_order``. Cells of a position's own-room anchors are
+    outlined.
+    """
+    import matplotlib.patches as mpatches  # noqa: PLC0415
+
+    columns = []
+    groups = []
+    for room, pairs in room_anchor_pairs.items():
+        room_columns = [pair[0] for pair in pairs] + [pair[1] for pair in pairs]
+        groups.append((room, len(columns), len(columns) + len(room_columns)))
+        columns.extend(room_columns)
+    wide = table.pivot_table(index="location", columns="esp", values=value).reindex(
+        index=list(location_order), columns=columns
+    )
+    finite = wide.to_numpy(dtype=float)
+    upper = vmax or float(np.nanquantile(finite, 0.98))
+    norm = mcolors.LogNorm(vmin=1.0, vmax=max(upper, 1.5), clip=True)
+    fig, ax = plt.subplots(
+        figsize=(0.42 * len(columns) + 2.8, 0.17 * len(wide) + 1.8), layout="constrained"
+    )
+    image = ax.imshow(
+        np.clip(finite, 1.0, None), cmap="Oranges", norm=norm, aspect="auto", interpolation="none"
+    )
+    room_of = {
+        esp: room for room, pairs in room_anchor_pairs.items() for pair in pairs for esp in pair
+    }
+    for row, location in enumerate(wide.index):
+        room = f"Room {room_label_for_location(location)}"
+        for col, esp in enumerate(columns):
+            if room_of.get(esp) == room:
+                ax.add_patch(
+                    mpatches.Rectangle(
+                        (col - 0.5, row - 0.5),
+                        1,
+                        1,
+                        fill=False,
+                        edgecolor=NEUTRAL_INK,
+                        linewidth=0.7,
+                    )
+                )
+    for _, start, _end in groups[1:]:
+        ax.axvline(start - 0.5, color="white", linewidth=3)
+    room_ids = [room_label_for_location(location) for location in wide.index]
+    for row in range(1, len(room_ids)):
+        if room_ids[row] != room_ids[row - 1]:
+            ax.axhline(row - 0.5, color="white", linewidth=3)
+    ax.set_xticks(range(len(columns)), [esp.removeprefix("esp_") for esp in columns], fontsize=7.5)
+    ax.set_yticks(range(len(wide)), wide.index, fontsize=6.5)
+    ax.set_xlabel("Anchor (ESP id), grouped by the room it covers: 2.4 GHz, then 5 GHz")
+    ax.set_ylabel("Position (grouped by room)")
+    secondary = ax.secondary_xaxis("top")
+    secondary.set_xticks(
+        [(start + end - 1) / 2 for _, start, end in groups], [room for room, _, _ in groups]
+    )
+    secondary.tick_params(length=0, labelsize=9)
+    colorbar = fig.colorbar(image, ax=ax, shrink=0.6, pad=0.02, extend="max")
+    ticks = [tick for tick in (1, 1.5, 2, 3, 5, 10, 20) if tick <= norm.vmax]
+    colorbar.set_ticks(ticks, labels=[f"{tick:g}" for tick in ticks])
+    colorbar.set_label("Change across sessions ÷ change within the session (×)", fontsize=9)  # noqa: RUF001
+    ax.set_title(
+        title or "Is the session change carried by a few anchors or by all of them?",
+        fontsize=11,
+    )
+    _save_and_show(fig, save_path, show=show)
+
+
+def plot_rank_agreement(  # noqa: PLR0913
+    agreement: pd.DataFrame,
+    *,
+    columns: dict[str, str],
+    reference: str = "All ESPs",
+    title: str | None = None,
+    save_path: str | Path | None = None,
+    show: bool = True,
+) -> None:
+    """Horizontal bars: how well each ESP subset reproduces the all-ESP position ranking.
+
+    ``columns`` maps a rho column of ``ablation_rank_agreement`` to its panel title.
+    """
+    rows = agreement.loc[agreement["variant"].ne(reference)].reset_index(drop=True)
+    fig, axes = plt.subplots(
+        1,
+        len(columns),
+        figsize=(3.8 * len(columns) + 1.2, 0.3 * len(rows) + 1.4),
+        sharey=True,
+        squeeze=False,
+        layout="constrained",
+    )
+    y = np.arange(len(rows))
+    for ax, (column, panel_title) in zip(axes.flat, columns.items(), strict=True):
+        ax.barh(y, rows[column], height=0.6, color=TEST_SET_COLORS["within"])
+        for index, value in enumerate(rows[column]):
+            ax.text(
+                value + 0.02, index, f"{value:.2f}", va="center", fontsize=7.5, color=NEUTRAL_INK
+            )
+        ax.axvline(1.0, color=NEUTRAL_INK, linestyle=":", linewidth=1)
+        ax.set_xlim(min(0.0, float(rows[column].min()) - 0.05), 1.12)
+        ax.set_title(panel_title, fontsize=9.5)
+        ax.set_xlabel(f"Spearman ρ with the '{reference}' ranking")  # noqa: RUF001
+        ax.grid(axis="x", alpha=0.25)
+        for spine in ("top", "right"):
+            ax.spines[spine].set_visible(False)
+    axes[0, 0].set_yticks(y, rows["variant"], fontsize=8.5)
+    axes[0, 0].invert_yaxis()
+    fig.suptitle(
+        title or "Does the position ranking depend on one anchor pair or band?", fontsize=11.5
+    )
+    _save_and_show(fig, save_path, show=show)
+
+
+def plot_time_vs_space(  # noqa: PLR0913
+    pairs: pd.DataFrame,
+    *,
+    correlations: pd.DataFrame | None = None,
+    minute_bins: Sequence[float] = (0.25, 1, 2, 4, 8, 16, 32, 200),
+    title: str | None = None,
+    save_path: str | Path | None = None,
+    show: bool = True,
+) -> None:
+    """Fingerprint distance between two positions against their spatial and time gaps.
+
+    Lines are medians per bin with the interquartile range shaded; every pair of
+    positions of one volunteer in one session is a sample.
+    """
+    fig, axes = plt.subplots(1, 2, figsize=(10.5, 3.9), sharey=True, layout="constrained")
+    space_bins = np.arange(0.0, float(pairs["grid_distance"].max()) + 2.0, 1.0)
+    panels = (
+        (
+            "grid_distance",
+            space_bins,
+            f"Distance on the floor ({DISTANCE_UNIT_LABEL})",
+            "rho_space",
+            "partial_space_given_time",
+            "time",
+        ),
+        (
+            "minutes_apart",
+            np.asarray(minute_bins, dtype=float),
+            "Time between the two recordings (minutes)",
+            "rho_time",
+            "partial_time_given_space",
+            "space",
+        ),
+    )
+    pooled = None if correlations is None else correlations.set_index("user").loc["all"]
+    for ax, (column, bins, xlabel, rho, partial, control) in zip(axes, panels, strict=True):
+        binned = pairs.assign(bin=pd.cut(pairs[column], bins, include_lowest=True))
+        stats = binned.groupby("bin", observed=True)["fingerprint_distance"].describe()
+        centres = binned.groupby("bin", observed=True)[column].median()
+        ax.plot(centres, stats["50%"], marker="o", color=TEST_SET_COLORS["within"], linewidth=2)
+        ax.fill_between(
+            centres,
+            stats["25%"],
+            stats["75%"],
+            color=TEST_SET_COLORS["within"],
+            alpha=0.18,
+            linewidth=0,
+        )
+        if column == "minutes_apart":
+            ax.set_xscale("log")
+            ticks = [0.5, 1, 2, 4, 8, 16, 32, 64]
+            ax.set_xticks(ticks, [f"{tick:g}" for tick in ticks])
+            ax.minorticks_off()
+        ax.set_xlabel(xlabel)
+        ax.grid(alpha=0.25)
+        for spine in ("top", "right"):
+            ax.spines[spine].set_visible(False)
+        if pooled is not None:
+            ax.set_title(
+                f"ρ = {pooled[rho]:.2f};  holding {control} fixed: ρ = {pooled[partial]:.2f}",  # noqa: RUF001
+                fontsize=9.5,
+            )
+    axes[0].set_ylabel("Fingerprint distance (median, IQR)")
+    fig.suptitle(
+        title or "Do fingerprints differ because of where, or when, they were recorded?",
+        fontsize=11.5,
+    )
+    _save_and_show(fig, save_path, show=show)
+
+
+def plot_schedule_vs_error(  # noqa: PLR0913
+    table: pd.DataFrame,
+    *,
+    timings: dict[str, str],
+    metric: str = "mean_error",
+    metric_label: str = f"Next-session mean error ({DISTANCE_UNIT_LABEL})",
+    title: str | None = None,
+    save_path: str | Path | None = None,
+    show: bool = True,
+) -> None:
+    """Per volunteer: each position's next-session error against when it was recorded.
+
+    ``timings`` maps a timing column of ``schedule_performance_table`` to its row label.
+    Points are coloured by room; panel titles give the Spearman rho.
+    """
+    from matplotlib.lines import Line2D  # noqa: PLC0415
+
+    users = sorted(table["user"].unique())
+    fig, axes = plt.subplots(
+        len(timings),
+        len(users),
+        figsize=(3.6 * len(users), 3.0 * len(timings) + 0.6),
+        sharey=True,
+        squeeze=False,
+        layout="constrained",
+    )
+    for row, (timing, timing_label) in enumerate(timings.items()):
+        for col, user in enumerate(users):
+            ax = axes[row, col]
+            group = table.loc[table["user"].eq(user)].dropna(subset=[timing, metric])
+            ax.scatter(
+                group[timing],
+                group[metric],
+                s=18,
+                c=group["room"].map(ROOM_COLORS).fillna(CHANCE_COLOR),
+                edgecolor="white",
+                linewidth=0.5,
+            )
+            rho = spearmanr(group[timing], group[metric]).statistic if len(group) > 2 else np.nan  # noqa: PLR2004
+            ax.set_title(f"Volunteer {user}: ρ = {rho:.2f}", fontsize=9.5)  # noqa: RUF001
+            ax.set_xlabel(timing_label, fontsize=8.5)
+            ax.grid(alpha=0.25)
+            for spine in ("top", "right"):
+                ax.spines[spine].set_visible(False)
+        axes[row, 0].set_ylabel(metric_label, fontsize=8.5)
+    handles = [
+        Line2D([], [], marker="o", linestyle="", color=color, label=f"Room {room}")
+        for room, color in ROOM_COLORS.items()
+    ]
+    fig.legend(
+        handles=handles, loc="outside lower center", ncols=len(handles), fontsize=8.5, frameon=False
+    )
+    fig.suptitle(
+        title or "Is a position's next-session error explained by when it was recorded?",
+        fontsize=11.5,
+    )
     _save_and_show(fig, save_path, show=show)
