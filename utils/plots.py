@@ -3422,7 +3422,7 @@ def plot_centroid_shift_arrows(  # noqa: PLR0913
 # ---------------------------------------------------------------------------
 
 FLOOR_PLAN_COLUMNS = 14
-DISTANCE_UNIT_LABEL = "grid cells"
+DISTANCE_UNIT_LABEL = "m"
 # Okabe-Ito hues in a fixed order: rooms, and the two paired test sets.
 ROOM_COLORS = {1: "#56B4E9", 2: "#E69F00", 3: "#009E73"}
 TEST_SET_COLORS = {"within": "#0072B2", "cross": "#D55E00"}
@@ -3536,9 +3536,10 @@ def plot_floor_plan_panels(  # noqa: PLR0913
     """
     ncols = ncols or len(panels)
     nrows = -(-len(panels) // ncols)
-    fig, axes = plt.subplots(
-        nrows, ncols, figsize=(6.4 * ncols, 3.4 * nrows + 0.6), squeeze=False, layout="constrained"
-    )
+    # A single column of panels is made wider and each row only as tall as one floor plan
+    # (6 x 14 cells, equal aspect), so stacked maps don't leave blank space between them.
+    figsize = (8.0, 3.4 * nrows + 0.6) if ncols == 1 else (6.4 * ncols, 3.4 * nrows + 0.6)
+    fig, axes = plt.subplots(nrows, ncols, figsize=figsize, squeeze=False, layout="constrained")
     norm = norm or mcolors.Normalize(vmin=vmin, vmax=vmax)
     colormap = plt.colormaps[cmap]
     for ax, (panel_title, values) in zip(axes.flat, panels.items(), strict=False):
@@ -3737,7 +3738,7 @@ def plot_error_cdf_with_chance(  # noqa: PLR0913
     title by default (the caption carries it). Curves differ in line style as well as
     colour, so they survive grayscale printing.
     """
-    linestyles = ("-", (0, (5, 1.5)), (0, (3, 1, 1, 1)))
+    linestyles = ("-", (0, (5, 1.5)), (0, (3, 1, 1, 1)), "--", (0, (1, 1)))
     finite = [np.asarray(v, dtype=float)[np.isfinite(v)] for v in [*errors.values(), chance]]
     x_max = float(np.ceil(max(values.max() for values in finite if values.size)))
 
@@ -4320,4 +4321,191 @@ def plot_schedule_vs_error(  # noqa: PLR0913
         title or "Is a position's next-session error explained by when it was recorded?",
         fontsize=11.5,
     )
+    _save_and_show(fig, save_path, show=show)
+
+
+# ---------------------------------------------------------------------------
+# Generalization: the resolution that survives (utils.generalization)
+# ---------------------------------------------------------------------------
+
+# Okabe-Ito hues plus distinct line styles and markers, so conditions survive grayscale.
+CONDITION_STYLES = {
+    "matched": {"color": "#0072B2", "linestyle": "-", "marker": "o"},
+    "matched_session": {"color": "#56B4E9", "linestyle": (0, (1, 1)), "marker": "o"},
+    "new_session": {"color": "#D55E00", "linestyle": (0, (5, 1.5)), "marker": "s"},
+    "new_person": {"color": "#009E73", "linestyle": (0, (3, 1, 1, 1)), "marker": "^"},
+    "new_person_session": {"color": "#CC79A7", "linestyle": "--", "marker": "D"},
+}
+
+
+def _resolution_panels(summary: pd.DataFrame) -> list[tuple[str, pd.DataFrame]]:
+    """One (title, rows) panel per model, in the order the models appear."""
+    return [(str(model), rows) for model, rows in summary.groupby("model", sort=False)]
+
+
+def plot_resolution_table(  # noqa: PLR0913
+    summary: pd.DataFrame,
+    *,
+    chance: pd.Series,
+    condition_labels: dict[str, str],
+    ncols: int = 3,
+    title: str | None = None,
+    save_path: str | Path | None = None,
+    show: bool = True,
+) -> None:
+    """Option 1, heat-table: conditions x resolution levels, one panel per model.
+
+    ``summary`` is ``resolution_summary`` for one band and training split. Cells show
+    the mean over folds; the last row is a uniform random guess.
+    """
+    levels = list(chance.index)
+    panels = _resolution_panels(summary)
+    nrows = -(-len(panels) // ncols)
+    fig, axes = plt.subplots(
+        nrows,
+        min(ncols, len(panels)),
+        figsize=(4.0 * min(ncols, len(panels)) + 1.4, 2.2 * nrows + 0.5),
+        squeeze=False,
+        layout="constrained",
+    )
+    norm = mcolors.Normalize(vmin=0.0, vmax=1.0)
+    for ax, (model, rows) in zip(axes.flat, panels, strict=False):
+        table = rows.pivot_table(index="condition", columns="level", values="mean", observed=True)
+        table = table.reindex(columns=levels)
+        table.index = [condition_labels.get(str(name), str(name)) for name in table.index]
+        table.loc["Random guess"] = chance.to_numpy()
+        image = ax.imshow(table.to_numpy(dtype=float), cmap="Blues", norm=norm, aspect="auto")
+        for (row, col), value in np.ndenumerate(table.to_numpy(dtype=float)):
+            ax.text(
+                col,
+                row,
+                f"{value:.2f}",
+                ha="center",
+                va="center",
+                fontsize=7,
+                color="white" if value > 0.6 else NEUTRAL_INK,  # noqa: PLR2004
+            )
+        ax.set_xticks(range(len(levels)), levels, fontsize=7.5)
+        first_column = ax.get_subplotspec().is_first_col()
+        ax.set_yticks(range(len(table)), table.index if first_column else [], fontsize=8)
+        ax.axhline(len(table) - 1.5, color="white", linewidth=2)
+        ax.tick_params(length=0)
+        ax.set_title(model, fontsize=10)
+    for ax in axes.flat[len(panels) :]:
+        ax.set_visible(False)
+    fig.colorbar(image, ax=axes, shrink=0.8, label="Share of windows")
+    if title:
+        fig.suptitle(title, fontsize=11)
+    _save_and_show(fig, save_path, show=show)
+
+
+def plot_resolution_curves(  # noqa: PLR0913
+    summary: pd.DataFrame,
+    *,
+    chance: pd.Series,
+    condition_labels: dict[str, str],
+    ncols: int = 3,
+    title: str | None = None,
+    save_path: str | Path | None = None,
+    show: bool = True,
+) -> None:
+    """Option 2, accuracy vs tolerance: one line per condition, one panel per model.
+
+    The x axis steps from the exact position to the correct room; error bars are the SD
+    over folds. The dotted grey line is a uniform random guess.
+    """
+    levels = list(chance.index)
+    panels = _resolution_panels(summary)
+    nrows = -(-len(panels) // ncols)
+    with plt.rc_context(ARTICLE_STYLE):
+        fig, axes = plt.subplots(
+            nrows,
+            min(ncols, len(panels)),
+            figsize=(2.6 * min(ncols, len(panels)), 2.3 * nrows + 0.5),
+            squeeze=False,
+            sharey=True,
+            layout="constrained",
+        )
+        x = np.arange(len(levels))
+        for ax, (model, rows) in zip(axes.flat, panels, strict=False):
+            for condition, line in rows.groupby("condition", observed=True, sort=True):
+                line = line.set_index("level").reindex(levels)  # noqa: PLW2901
+                style = CONDITION_STYLES.get(str(condition), {})
+                ax.errorbar(
+                    x,
+                    line["mean"],
+                    yerr=line["std"],
+                    markersize=3.5,
+                    linewidth=1.3,
+                    capsize=2,
+                    label=condition_labels.get(str(condition), str(condition)),
+                    **style,
+                )
+            ax.plot(
+                x, chance.to_numpy(), ":", color=CHANCE_COLOR, linewidth=1.2, label="Random guess"
+            )
+            ax.set_xticks(x, levels)
+            ax.set_ylim(0, 1.02)
+            ax.grid(alpha=0.25, linewidth=0.5)
+            ax.set_title(model)
+            for spine in ("top", "right"):
+                ax.spines[spine].set_visible(False)
+        for ax in axes[:, 0]:
+            ax.set_ylabel("Share of windows")
+        for ax in axes.flat[len(panels) :]:
+            ax.set_visible(False)
+        handles, labels = axes.flat[0].get_legend_handles_labels()
+        fig.legend(handles, labels, loc="outside lower center", ncols=3, frameon=False)
+        if title:
+            fig.suptitle(title)
+        _save_and_show(fig, save_path, show=show)
+
+
+def plot_usable_resolution(  # noqa: PLR0913
+    usable: pd.DataFrame,
+    *,
+    levels: Sequence[str],
+    condition_labels: dict[str, str],
+    target: float,
+    title: str | None = None,
+    save_path: str | Path | None = None,
+    show: bool = True,
+) -> None:
+    """Option 3, usable resolution: the finest level reaching ``target``, per model.
+
+    ``usable`` is ``usable_resolution`` for one band and training split. Shorter bars are
+    better (a finer resolution); a bar to "not reached" means not even the room reaches
+    the target.
+    """
+    steps = [*levels, "not reached"]
+    models = list(dict.fromkeys(usable["model"]))
+    conditions = [name for name in CONDITION_STYLES if name in set(usable["condition"].astype(str))]
+    height = 0.8 / len(conditions)
+    fig, ax = plt.subplots(
+        figsize=(6.4, 1.0 + 0.22 * len(models) * len(conditions)), layout="constrained"
+    )
+    for offset, condition in enumerate(conditions):
+        rows = usable.loc[usable["condition"].astype(str) == condition].set_index("model")
+        reached = [
+            rows.loc[model, "usable_level"] if model in rows.index else None for model in models
+        ]
+        widths = [steps.index(level) + 1 if level is not None else len(steps) for level in reached]
+        ax.barh(
+            np.arange(len(models)) - 0.4 + (offset + 0.5) * height,
+            widths,
+            height=height * 0.9,
+            color=CONDITION_STYLES[condition]["color"],
+            label=condition_labels.get(condition, condition),
+        )
+    ax.set_xticks(np.arange(1, len(steps) + 1), steps)
+    ax.set_xlim(0, len(steps) + 0.3)
+    ax.set_yticks(range(len(models)), models)
+    ax.invert_yaxis()
+    ax.set_xlabel(f"Finest resolution with at least {target:.0%} of windows correct")
+    ax.grid(axis="x", alpha=0.25, linewidth=0.5)
+    for spine in ("top", "right"):
+        ax.spines[spine].set_visible(False)
+    fig.legend(loc="outside lower center", ncols=3, frameon=False, fontsize=8)
+    if title:
+        ax.set_title(title)
     _save_and_show(fig, save_path, show=show)

@@ -1,0 +1,38 @@
+{
+  "config": {
+    "feat_opts": {
+      "overlap_size": 0,
+      "require_all_esps": false,
+      "window_size": 60
+    },
+    "model_params": {
+      "C": 100.0,
+      "gamma": 0.0001,
+      "kernel": "rbf"
+    },
+    "preproc_opts": {
+      "baseline_scope": "per_session",
+      "epsilon": 1e-08,
+      "normalization": "empty_baseline"
+    },
+    "seed": 42,
+    "split_params": {
+      "n_blocks": 10,
+      "random_state": 42,
+      "test_size": 0.3,
+      "train_split": "block"
+    }
+  },
+  "parsed_run_id": {
+    "band": "5ghz",
+    "baseline_scope": "session",
+    "family": "ml",
+    "hash6": "96557a",
+    "model": "svm",
+    "normalization": "empty_baseline",
+    "seed": 42,
+    "split": "generalization"
+  },
+  "run_id": "ml__svm__5ghz__generalization__ebl-session__s42__96557a",
+  "timestamp": "2026-12-17T17:02:08.689550+00:00"
+}

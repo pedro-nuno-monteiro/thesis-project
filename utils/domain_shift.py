@@ -58,11 +58,11 @@ SHIFT_METRIC_CMAPS = {"pearson_r": "viridis", "scale_ratio": "RdBu_r", "mean_off
 PERFORMANCE_METRICS = ("position_accuracy", "mean_distance_error", "room_accuracy")
 PERFORMANCE_LABELS = {
     "position_accuracy": "Position accuracy",
-    "mean_distance_error": "Mean distance error (grid cells)",
-    "median_distance_error": "Median distance error (grid cells)",
+    "mean_distance_error": "Mean distance error (m)",
+    "median_distance_error": "Median distance error (m)",
     "room_accuracy": "Room accuracy",
     "position_accuracy_drop": "Accuracy drop (within - cross)",
-    "distance_error_increase": "Error increase (cross - within, grid cells)",
+    "distance_error_increase": "Error increase (cross - within, m)",
 }
 PAIRED_TRIALS = {"within": "01", "cross": "02"}
 EMBEDDING_METHODS = ("lda", "pca")
@@ -588,7 +588,7 @@ def neighbour_centroids(
 ) -> pd.DataFrame:
     """Centroids (pooled over users) of ``position``'s grid neighbours in ``trial``.
 
-    Used as the "one grid cell" scale reference in a cross-session bubble map.
+    Used as the "one reference point (~1 m)" scale reference in a cross-session bubble map.
     """
     location = normalize_position(position)
     neighbours = grid_neighbours(sorted(embedded["location"].unique())).get(location, [])
@@ -698,7 +698,7 @@ def build_fingerprint_space(  # noqa: PLR0913
 
 TEST_SETS = tuple(PAIRED_TRIALS)
 CASE_GROUPS = ("stable", "typical", "unstable")
-DISTANCE_UNIT = "grid cells"
+DISTANCE_UNIT = "m"
 POSITION_SCORE_LABELS = {
     "f1": "F1 score",
     "recall": "Recall (share of the position's windows found)",
@@ -779,7 +779,7 @@ def position_scores(
       there. A position that absorbs other positions' windows (``inflation`` > 1,
       i.e. predicted more often than it occurs) has high recall but low precision;
     - ``f1``: harmonic mean of the two, the ranking score;
-    - ``mean_error`` / ``median_error``: distance error in grid cells;
+    - ``mean_error`` / ``median_error``: distance error in metres (1 m grid spacing);
     - ``majority_location``: the most frequent prediction for the position's windows;
     - ``volunteers_ok`` / ``volunteers``: for how many volunteers that majority vote is
       the right position.

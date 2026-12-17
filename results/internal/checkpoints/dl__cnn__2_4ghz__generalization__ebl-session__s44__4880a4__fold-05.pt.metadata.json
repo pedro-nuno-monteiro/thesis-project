@@ -1,0 +1,6 @@
+{
+  "best_val_accuracy": 0.29457364341085274,
+  "best_epoch": 14,
+  "stopped_epoch": 29,
+  "patience_triggered": true
+}

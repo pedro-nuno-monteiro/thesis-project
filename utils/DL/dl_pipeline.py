@@ -13,6 +13,7 @@ from typing import Any, Literal
 
 import numpy as np
 import pandas as pd
+import scipy.spatial  # noqa: F401  (loads conda's libstdc++ before torch loads an older one)
 import torch
 from sklearn.preprocessing import LabelEncoder
 from torch import nn

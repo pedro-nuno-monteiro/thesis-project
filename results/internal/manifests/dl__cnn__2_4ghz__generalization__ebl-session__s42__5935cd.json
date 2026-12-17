@@ -1,0 +1,62 @@
+{
+  "config": {
+    "architecture_config": null,
+    "feat_opts": {
+      "overlap_size": 0,
+      "require_all_esps": false,
+      "window_size": 60
+    },
+    "model_params": {
+      "conv1_filters": 32,
+      "conv2_filters": 64,
+      "cpu_batch_size": 64,
+      "cpu_num_workers": 0,
+      "cpu_persistent_workers": false,
+      "cpu_pin_memory": false,
+      "cuda_batch_size": 256,
+      "cuda_num_workers": 8,
+      "cuda_persistent_workers": true,
+      "cuda_pin_memory": true,
+      "cuda_prefetch_factor": 4,
+      "dropout": 0.3,
+      "epochs": 70,
+      "head_hidden": 256,
+      "latent_dim": 128,
+      "lr": 0.001,
+      "max_epoch_seconds": 3600.0,
+      "model_label": "CNN",
+      "n_blocks": 10,
+      "patience": 15,
+      "random_state": 42,
+      "seed": 42,
+      "test_size": 0.3,
+      "validation_size": 0.15,
+      "weight_decay": 0.0001
+    },
+    "preproc_opts": {
+      "baseline_scope": "per_session",
+      "epsilon": 1e-08,
+      "normalization": "empty_baseline"
+    },
+    "seed": 42,
+    "split_params": {
+      "n_blocks": 10,
+      "random_state": 42,
+      "test_size": 0.3,
+      "train_split": "block",
+      "validation_size": 0.15
+    }
+  },
+  "parsed_run_id": {
+    "band": "2_4ghz",
+    "baseline_scope": "session",
+    "family": "dl",
+    "hash6": "5935cd",
+    "model": "cnn",
+    "normalization": "empty_baseline",
+    "seed": 42,
+    "split": "generalization"
+  },
+  "run_id": "dl__cnn__2_4ghz__generalization__ebl-session__s42__5935cd",
+  "timestamp": "2026-12-17T17:02:33.721147+00:00"
+}
