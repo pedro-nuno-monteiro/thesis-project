@@ -123,6 +123,20 @@ def test_condition_metrics_add_matched_session_volunteers() -> None:
     assert summary["n_folds"].eq(1).all()
 
 
+def test_mixed_ml_and_cnn_predictions_keep_the_ml_rows() -> None:
+    """ML rows have no seed (NaN once concatenated with CNN rows); they must not be dropped."""
+    ml = _resolution_predictions()
+    cnn = _resolution_predictions().assign(model="CNN", seed=42)
+    mixed = pd.concat([ml, cnn], ignore_index=True)
+
+    metrics = condition_metrics(mixed, session_users=SESSION_USERS)
+    resolution = resolution_accuracy(mixed, session_users=SESSION_USERS)
+
+    assert set(metrics["model"]) == {"RF", "CNN"}
+    assert set(resolution["model"]) == {"RF", "CNN"}
+    assert set(condition_summary(metrics)["model"]) == {"RF", "CNN"}
+
+
 @pytest.mark.parametrize("split", ["generalization", "generalization_random"])
 def test_generalization_run_ids_round_trip(split: str) -> None:
     run_id = make_run_id(

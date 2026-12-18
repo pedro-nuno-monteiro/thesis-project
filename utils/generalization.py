@@ -398,7 +398,7 @@ def condition_metrics(
             "n_windows": len(group),
             **compute_localization_metrics(group),
         }
-        for key, group in frame.groupby(keys, sort=False)
+        for key, group in frame.groupby(keys, sort=False, dropna=False)
     ]
     table = pd.DataFrame(rows)
     order = pd.Categorical(table["condition"], categories=REPORT_CONDITIONS, ordered=True)
@@ -417,7 +417,11 @@ def with_matched_session(
 
 
 def _seed_key(frame: pd.DataFrame) -> list[str]:
-    """``["seed"]`` for multi-seed (CNN) predictions, else nothing."""
+    """``["seed"]`` for multi-seed (CNN) predictions, else nothing.
+
+    The seed is empty (NaN) for the ML rows of mixed ML + CNN predictions, so groupings
+    on it must keep NaN keys (``dropna=False``).
+    """
     return ["seed"] if "seed" in frame else []
 
 
@@ -458,7 +462,9 @@ def resolution_accuracy(
     )
     hits["room"] = predictions["true_room"].astype(str).eq(predictions["pred_room"].astype(str))
     hits[keys] = predictions[keys]
-    table = hits.groupby(keys, sort=False)[list(RESOLUTION_LEVELS)].mean().reset_index()
+    table = (
+        hits.groupby(keys, sort=False, dropna=False)[list(RESOLUTION_LEVELS)].mean().reset_index()
+    )
     order = pd.Categorical(table["condition"], categories=REPORT_CONDITIONS, ordered=True)
     return table.assign(condition=order).sort_values(keys, kind="stable", ignore_index=True)
 
