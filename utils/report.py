@@ -56,7 +56,7 @@ TABLE_SIZE = 7.5
 TABLE_MIN_SIZE = 5.5
 TABLE_MAX_COL_W = 170.0
 TABLE_MAX_ROWS = 40
-CAPTURE_DPI = 160
+CAPTURE_DPI = 300  # figure resolution in the PDF report (layout uses it to size images)
 HEADING_ROOM = 70.0  # figures leave space for a section + subsection heading above them
 TOC_ENTRIES_PER_PAGE = 42
 
