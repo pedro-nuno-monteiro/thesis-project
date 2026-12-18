@@ -524,7 +524,11 @@ def write_run_manifest(
     *,
     results_root: Path = RESULTS_ROOT,
 ) -> Path:
-    """Write the full config used to hash a run identifier."""
+    """Write the full config used to hash a run identifier.
+
+    An existing manifest with the same config is left untouched, so reloading a cached
+    run does not rewrite it; a different config under the same run ID is an error.
+    """
     parsed = parse_run_id(run_id)
     ensure_results_layout(results_root)
     normalized_config = json.loads(json.dumps(config, sort_keys=True, default=str))
@@ -544,6 +548,7 @@ def write_run_manifest(
             raise RuntimeError(
                 f"run_id collision detected for {run_id}: the existing full config differs."
             )
+        return path  # same config: keep the file (and its timestamp) unchanged
     tmp = path.with_suffix(".json.tmp")
     tmp.write_text(json.dumps(payload, indent=2, sort_keys=True, default=str), encoding="utf-8")
     tmp.replace(path)

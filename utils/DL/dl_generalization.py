@@ -23,8 +23,10 @@ from utils.DL.dl_pipeline import (
 )
 from utils.generalization import (
     RUN_SPLIT_NAMES,
+    check_training_flags,
     generalization_folds,
     record_run,
+    run_is_recorded,
     split_generalization,
 )
 from utils.ML.ml_pipeline import split_dataframe
@@ -89,8 +91,15 @@ def run_dl_generalization(  # noqa: PLR0913
     preproc_opts: dict[str, Any],
     feat_opts: dict[str, Any],
     force_retrain: bool = False,
+    allow_training: bool = True,
 ) -> pd.DataFrame:
-    """Train (or reload) every fold x seed; return predictions with fold/condition/seed."""
+    """Train (or reload) every fold x seed; return predictions with fold/condition/seed.
+
+    With ``allow_training=False`` a fold without cached predictions raises
+    :class:`~utils.cache.TrainingNotAllowedError` instead of training. A run that is only
+    reloaded keeps its registry rows as they are.
+    """
+    check_training_flags(force_retrain=force_retrain, allow_training=allow_training)
     _, model_cls, model_label = resolve_dl_architecture(architecture, band)
     assert_window_identity(band=band, meta=meta, feature_df=feature_df)
     split_kwargs = {"test_size": test_size, "random_state": random_state, "n_blocks": n_blocks}
@@ -122,43 +131,44 @@ def run_dl_generalization(  # noqa: PLR0913
             config=config,
         )
         write_run_manifest(run_id, config, results_root=results_dir)
-        predictions = pd.concat(
-            [
-                _fold_predictions(
-                    arrays,
-                    targets,
-                    train_df,
-                    test_df,
-                    fold=held_out,
-                    band=band,
-                    model_cls=model_cls,
-                    model_label=model_label,
-                    label_encoder=label_encoder,
-                    device=device,
-                    params=run_params,
-                    run_id=run_id,
-                    val_split={
-                        "test_size": val_size,
-                        "random_state": random_state + 1,
-                        "n_blocks": n_blocks,
-                    },
-                    results_dir=results_dir,
-                    force_retrain=force_retrain,
-                )
-                for held_out, (train_df, test_df) in folds.items()
-            ],
-            ignore_index=True,
-        )
-        record_run(
-            run_id,
-            predictions,
-            params=run_params,
-            preproc_opts=preproc_opts,
-            feat_opts=feat_opts,
-            n_train=sum(len(train_df) for train_df, _ in folds.values()),
-            results_dir=results_dir,
-            device=str(device),
-        )
+        fold_results = [
+            _fold_predictions(
+                arrays,
+                targets,
+                train_df,
+                test_df,
+                fold=held_out,
+                band=band,
+                model_cls=model_cls,
+                model_label=model_label,
+                label_encoder=label_encoder,
+                device=device,
+                params=run_params,
+                run_id=run_id,
+                val_split={
+                    "test_size": val_size,
+                    "random_state": random_state + 1,
+                    "n_blocks": n_blocks,
+                },
+                results_dir=results_dir,
+                force_retrain=force_retrain,
+                allow_training=allow_training,
+            )
+            for held_out, (train_df, test_df) in folds.items()
+        ]
+        predictions = pd.concat([fold for fold, _ in fold_results], ignore_index=True)
+        trained = any(fold_trained for _, fold_trained in fold_results)
+        if trained or not run_is_recorded(run_id, results_dir):
+            record_run(
+                run_id,
+                predictions,
+                params=run_params,
+                preproc_opts=preproc_opts,
+                feat_opts=feat_opts,
+                n_train=sum(len(train_df) for train_df, _ in folds.values()),
+                results_dir=results_dir,
+                device=str(device),
+            )
         runs.append(predictions)
     return pd.concat(runs, ignore_index=True)
 
@@ -198,12 +208,16 @@ def _fold_predictions(  # noqa: PLR0913
     val_split: dict[str, Any],
     results_dir: Path,
     force_retrain: bool,
-) -> pd.DataFrame:
-    """One CNN: early-stopped on a block split of ``train_df``, tested on every condition."""
+    allow_training: bool,
+) -> tuple[pd.DataFrame, bool]:
+    """One CNN: early-stopped on a block split of ``train_df``, tested on every condition.
+
+    Returns the predictions and whether the CNN was trained (False = reloaded).
+    """
     # Seeding per fold keeps each fold reproducible whether or not others are cached.
     set_reproducible_seeds(int(params["seed"]))
     fit_df, val_df = split_dataframe(train_df, split_mode="block", **val_split)
-    predictions, _, _ = _train_predict_fold(
+    predictions, _, history = _train_predict_fold(
         band=band,
         arrays=arrays,
         targets=targets,
@@ -221,10 +235,12 @@ def _fold_predictions(  # noqa: PLR0913
         run_id=run_id,
         fold=fold,
         force_retrain=force_retrain,
+        allow_training=allow_training,
     )
-    return predictions.assign(
+    predictions = predictions.assign(
         condition=test_df["condition"].to_numpy(),
         fold=fold,
         train_split="block",
         seed=int(params["seed"]),
     )
+    return predictions, not history.empty

@@ -44,6 +44,20 @@ class _StaleFeatureCache(ValueError):
     """Raised when an existing cache predates the current feature schema."""
 
 
+class TrainingNotAllowedError(RuntimeError):
+    """Raised on a cache miss when training is switched off (``allow_training=False``)."""
+
+
+def training_not_allowed(run_id: str, fold: object | None) -> TrainingNotAllowedError:
+    """Build the error for a run (fold) without cached predictions while training is off."""
+    where = run_id if fold is None else f"{run_id} (fold {fold})"
+    return TrainingNotAllowedError(
+        f"No cached predictions for {where} and training is switched off. A setting that "
+        "goes into the run ID may have changed; set allow_training=True (ALLOW_TRAINING in "
+        "the notebook) only if you mean to train it."
+    )
+
+
 def csi_cache_path(
     file_path: str | Path,
     processor_version: str,

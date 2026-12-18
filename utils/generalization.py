@@ -30,6 +30,7 @@ from utils.cache import (
     make_run_id,
     prediction_cache_metadata,
     save_predictions,
+    training_not_allowed,
 )
 from utils.ML.ml_pipeline import (
     _normalized_trial_values,
@@ -174,13 +175,17 @@ def run_generalization(  # noqa: PLR0913
     preproc_opts: dict[str, Any],
     feat_opts: dict[str, Any],
     force_retrain: bool = False,
+    allow_training: bool = True,
 ) -> pd.DataFrame:
     """Run (or reload) every model x band x training split, all folds; return predictions.
 
     The returned table has one row per test window and fold, with ``fold`` (the held-out
     volunteer), ``condition`` and ``train_split`` columns. Per-fold predictions are cached
-    as parquet, so a rerun only trains what is missing.
+    as parquet, so a rerun only trains what is missing; with ``allow_training=False`` a
+    missing fold raises :class:`~utils.cache.TrainingNotAllowedError` instead. A run that
+    is only reloaded keeps its registry rows as they are.
     """
+    check_training_flags(force_retrain=force_retrain, allow_training=allow_training)
     runs = []
     for band in bands:
         for model in models:
@@ -202,9 +207,26 @@ def run_generalization(  # noqa: PLR0913
                         preproc_opts=preproc_opts,
                         feat_opts=feat_opts,
                         force_retrain=force_retrain,
+                        allow_training=allow_training,
                     )
                 )
     return pd.concat(runs, ignore_index=True)
+
+
+def check_training_flags(*, force_retrain: bool, allow_training: bool) -> None:
+    """Reject ``force_retrain`` with training switched off."""
+    if force_retrain and not allow_training:
+        msg = "force_retrain=True needs allow_training=True."
+        raise ValueError(msg)
+
+
+def run_is_recorded(run_id: str, results_dir: Path) -> bool:
+    """Whether ``runs.csv`` and ``runs_folds.csv`` both already hold rows for ``run_id``."""
+    for name in ("runs.csv", "runs_folds.csv"):
+        path = results_dir / name
+        if not path.exists() or run_id not in set(pd.read_csv(path, usecols=["run_id"])["run_id"]):
+            return False
+    return True
 
 
 def _run_one(  # noqa: PLR0913
@@ -220,6 +242,7 @@ def _run_one(  # noqa: PLR0913
     preproc_opts: dict[str, Any],
     feat_opts: dict[str, Any],
     force_retrain: bool,
+    allow_training: bool,
 ) -> pd.DataFrame:
     """All folds of one model x band x training split, with its registry rows."""
     split_name = RUN_SPLIT_NAMES[train_split]
@@ -243,13 +266,13 @@ def _run_one(  # noqa: PLR0913
     )
     write_run_manifest(run_id, config, results_root=results_dir)
 
-    folds, n_train = [], 0
+    folds, n_train, trained = [], 0, False
     for held_out in generalization_folds(df):
         train_df, test_df = split_generalization(
             df, held_out_user=held_out, train_split=train_split, **split_kwargs
         )
         n_train += len(train_df)
-        predictions = _fold_predictions(
+        predictions, fold_trained = _fold_predictions(
             train_df,
             test_df,
             band=band,
@@ -262,18 +285,21 @@ def _run_one(  # noqa: PLR0913
             n_jobs=n_jobs,
             results_dir=results_dir,
             force_retrain=force_retrain,
+            allow_training=allow_training,
         )
+        trained |= fold_trained
         folds.append(predictions.assign(fold=held_out, train_split=train_split))
     predictions = pd.concat(folds, ignore_index=True)
-    record_run(
-        run_id,
-        predictions,
-        params=params,
-        preproc_opts=preproc_opts,
-        feat_opts=feat_opts,
-        n_train=n_train,
-        results_dir=results_dir,
-    )
+    if trained or not run_is_recorded(run_id, results_dir):
+        record_run(
+            run_id,
+            predictions,
+            params=params,
+            preproc_opts=preproc_opts,
+            feat_opts=feat_opts,
+            n_train=n_train,
+            results_dir=results_dir,
+        )
     return predictions
 
 
@@ -344,8 +370,12 @@ def _fold_predictions(  # noqa: PLR0913
     n_jobs: int,
     results_dir: Path,
     force_retrain: bool,
-) -> pd.DataFrame:
-    """Train one model on ``train_df`` and predict every test condition (or reload)."""
+    allow_training: bool,
+) -> tuple[pd.DataFrame, bool]:
+    """Train one model on ``train_df`` and predict every test condition (or reload).
+
+    Returns the predictions and whether the model was trained (False = reloaded).
+    """
     metadata = prediction_cache_metadata(
         model=model,
         band=band,
@@ -362,7 +392,9 @@ def _fold_predictions(  # noqa: PLR0913
             results_dir, model, band, split_name, expected_metadata=metadata, **cache
         )
         if cached is not None:
-            return cached
+            return cached, False
+    if not allow_training:
+        raise training_not_allowed(run_id, fold)
 
     columns = feature_columns(train_df.drop(columns="condition", errors="ignore"))
     estimator = build_estimator(model, params, random_state, n_jobs)
@@ -378,7 +410,7 @@ def _fold_predictions(  # noqa: PLR0913
     )
     predictions["condition"] = test_df["condition"].to_numpy()
     save_predictions(predictions, results_dir, model, band, split_name, metadata=metadata, **cache)
-    return predictions
+    return predictions, True
 
 
 def condition_metrics(

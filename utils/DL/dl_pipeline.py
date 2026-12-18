@@ -31,6 +31,7 @@ from utils.cache import (
     prediction_cache_metadata,
     save_predictions,
     save_window_array_metadata,
+    training_not_allowed,
 )
 from utils.config import (
     ANCHOR_GROUPS,
@@ -1004,8 +1005,13 @@ def _train_predict_fold(  # noqa: PLR0913, PLR0915
     run_id: str,
     fold: object | None,
     force_retrain: bool,
+    allow_training: bool = True,
 ) -> tuple[pd.DataFrame, dict[str, float], pd.DataFrame]:
-    """Train or restore one CNN fold and return predictions, metrics, and history."""
+    """Train or restore one CNN fold and return predictions, metrics, and history.
+
+    The history is empty when the fold was restored from cache. With
+    ``allow_training=False`` a cache miss raises instead of training.
+    """
     expected_metadata = prediction_cache_metadata(
         model=model_label,
         band=band,
@@ -1039,6 +1045,8 @@ def _train_predict_fold(  # noqa: PLR0913, PLR0915
             expected_metadata=expected_metadata,
             run_id=run_id,
         )
+    if cached is None and not allow_training:
+        raise training_not_allowed(run_id, fold)
 
     history_rows: list[dict[str, float]] = []
     fit_seconds = 0.0
